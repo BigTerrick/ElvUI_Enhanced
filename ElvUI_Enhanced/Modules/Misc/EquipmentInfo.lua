@@ -7,11 +7,19 @@ local pairs = pairs
 
 local GetInventoryItemDurability = GetInventoryItemDurability
 local GetInventoryItemID = GetInventoryItemID
+local GetInventoryItemLink = GetInventoryItemLink
+local GetInventoryItemTexture = GetInventoryItemTexture
 local GetInventorySlotInfo = GetInventorySlotInfo
 local GetItemInfo = GetItemInfo
 local GetItemQualityColor = GetItemQualityColor
 local InCombatLockdown = InCombatLockdown
 local IsAddOnLoaded = IsAddOnLoaded
+local UnitGUID = UnitGUID
+
+-- remember whose inspect data the client holds (other addons, like GearScore, call NotifyInspect too)
+hooksecurefunc("NotifyInspect", function(unit)
+	EI.lastInspectGUID = unit and UnitGUID(unit) or nil
+end)
 
 local slots = {
 	["HeadSlot"] = true,
@@ -57,7 +65,7 @@ function EI:UpdatePaperDoll(unit)
 	end
 
 	local baseName = unit == "player" and "Character" or "Inspect"
-	local frame, slotID, itemID
+	local frame, slotID, itemID, missing
 	local _, rarity, itemLevel
 	local current, maximum, r, g, b
 
@@ -70,10 +78,10 @@ function EI:UpdatePaperDoll(unit)
 			frame.ItemLevel:SetText()
 
 			if E.db.enhanced.equipment.itemlevel.enable then
-				itemID = GetInventoryItemID(unit, slotID)
+				local link = GetInventoryItemLink(unit, slotID)
 
-				if itemID then
-					_, _, rarity, itemLevel = GetItemInfo(itemID)
+				if link then
+					_, _, rarity, itemLevel = GetItemInfo(link)
 
 					if itemLevel then
 						frame.ItemLevel:SetText(itemLevel)
@@ -88,7 +96,11 @@ function EI:UpdatePaperDoll(unit)
 						else
 							frame.ItemLevel:SetTextColor(1, 1, 1)
 						end
+					else
+						missing = true
 					end
+				elseif GetInventoryItemTexture(unit, slotID) then
+					missing = true
 				end
 			end
 
@@ -113,6 +125,12 @@ function EI:UpdatePaperDoll(unit)
 				end
 			end
 		end
+	end
+
+	-- the client hasn't loaded some items yet: look again, up to 30 seconds
+	if missing and baseName == "Inspect" and InspectFrame:IsShown() and (self.retries or 0) < 30 then
+		self.retries = (self.retries or 0) + 1
+		self.retryTimer = E:ScheduleTimer(self.UpdatePaperDoll, 1, self)
 	end
 end
 
@@ -154,6 +172,12 @@ function EI:UpdateInfoText(name)
 end
 
 local function InspectFrameUpdate()
+	if EI.retryTimer then
+		E:CancelTimer(EI.retryTimer)
+		EI.retryTimer = nil
+	end
+
+	EI.retries = 0
 	EI:UpdatePaperDoll()
 end
 
@@ -163,6 +187,15 @@ function EI:OnEvent(event, unit)
 	elseif event == "UNIT_INVENTORY_CHANGED" then
 		if unit ~= "player" and InspectFrame and unit == InspectFrame.unit then
 			self:UpdatePaperDoll(unit)
+		end
+	elseif event == "INSPECT_TALENT_READY" then
+		-- the client now has the inspected player's real items, but give it a moment to finish
+		if InspectFrame and InspectFrame:IsShown() and InspectFrame.unit and EI.lastInspectGUID == UnitGUID(InspectFrame.unit) then
+			if EI.retryTimer then
+				E:CancelTimer(EI.retryTimer)
+			end
+
+			EI.retryTimer = E:ScheduleTimer(InspectFrameUpdate, 0.2)
 		end
 	elseif event == "PLAYER_REGEN_ENABLED" then
 		self:UnregisterEvent("PLAYER_REGEN_ENABLED")
@@ -223,6 +256,7 @@ function EI:ToggleState(init)
 
 		self:RegisterEvent("UPDATE_INVENTORY_DURABILITY", "OnEvent")
 		self:RegisterEvent("UNIT_INVENTORY_CHANGED", "OnEvent")
+		self:RegisterEvent("INSPECT_TALENT_READY", "OnEvent")
 
 		if not self.initializedInspect then
 			self:RegisterEvent("ADDON_LOADED", "OnEvent")
